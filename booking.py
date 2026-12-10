@@ -1,102 +1,186 @@
-# ==============================================================================
-# MODULE 2: CORE OPERATION 1 — CREATE RESERVATION
-# ==============================================================================
-
 from datetime import datetime
-from data import filter_tables_by_group_size, filter_games_by_group_size
-from billing import calculate_session_charge, print_receipt
-from utils import (
-    get_valid_customer_name,
-    get_valid_int,
-    get_valid_duration,
-    get_non_empty_string,
-    generate_next_booking_id,
-)
+from data import CafeInventory, Table, BoardGame
+from billing import BillingService
+from utils import InputValidator
 
 
-def create_booking(tables_list: list, games_list: list, bookings_list: list) -> dict | None:
-    # 1. Validate container integrity before collecting input
-    if not all(isinstance(lst, list) for lst in (tables_list, games_list, bookings_list)):
-        raise TypeError("tables_list, games_list, and bookings_list must all be lists.")
+class Booking:
+    """Composes a Table and a BoardGame to manage a customer's session lifecycle."""
 
-    print("\n--- CREATE NEW RESERVATION ---")
-    customer_name = get_valid_customer_name("Customer Name: ")
-    group_size = get_valid_int("Group Size (1-8 players): ", 1, 8)
-    hours = get_valid_duration("Session Duration in hours (0.5 - 12.0): ", 0.5, 12.0)
+    COVER_RATE_PER_PERSON = 50.0
+    MARATHON_THRESHOLD_HRS = 4.0
+    MARATHON_DISCOUNT_RATE = 0.10
 
-    # 2. Filter suitable & genuinely available resources
-    suitable_tables = [
-        t for t in filter_tables_by_group_size(tables_list, group_size)
-        if t.get("is_available", True) and t.get("capacity", 0) >= group_size
-    ]
-    if not suitable_tables:
-        print(f"\nSorry, no available tables can accommodate a group of {group_size}.")
-        return None
-
-    suitable_games = [
-        g for g in filter_games_by_group_size(games_list, group_size)
-        if g.get("available_copies", 0) > 0
-        and g.get("min_players", 1) <= group_size <= g.get("max_players", 8)
-    ]
-    if not suitable_games:
-        print(f"\nSorry, no available board games are suited for {group_size} players.")
-        return None
-
-    # 3. Table selection with normalized lookup
-    table_lookup = {str(t["table_id"]).strip().upper(): t for t in suitable_tables}
-    print("\nAvailable Tables for your group:")
-    for t in suitable_tables:
-        print(f"  - {t['table_id']} (Seats up to {t['capacity']})")
-
-    selected_table = None
-    while selected_table is None:
-        tid = get_non_empty_string("Enter Table ID to reserve: ").strip().upper()
-        selected_table = table_lookup.get(tid)
-        if selected_table is None:
-            print("Invalid selection. Choose one of the listed Table IDs.")
-
-    # 4. Game selection with normalized lookup
-    game_lookup = {str(g["game_id"]).strip().upper(): g for g in suitable_games}
-    print("\nAvailable Games suited for your group:")
-    for g in suitable_games:
-        print(
-            f"  - {g['game_id']}: {g['title']} "
-            f"({g['min_players']}-{g['max_players']} players | "
-            f"₹{g['hourly_rate']:.0f}/hr | {g['available_copies']} left)"
+    def __init__(
+        self,
+        booking_id: str,
+        customer_name: str,
+        group_size: int,
+        table: Table,
+        game: BoardGame,
+        hours: float,
+        status: str = "Active",
+        total_charge: float | None = None,
+    ):
+        self.booking_id = booking_id.strip().upper()
+        self.customer_name = customer_name
+        self.group_size = group_size
+        self.table = table          # Composition: Booking has-a Table
+        self.game = game            # Composition: Booking has-a BoardGame
+        self.hours = float(hours)
+        self.status = status
+        self.created_at = datetime.now().isoformat(timespec="seconds")
+        self.updated_at: str | None = None
+        self.closed_at: str | None = None
+        self._resources_released = status in ("Completed", "Cancelled")
+        self.total_charge = (
+            round(float(total_charge), 2)
+            if total_charge is not None
+            else self.calculate_charge(group_size, self.hours, game.hourly_rate)
         )
 
-    selected_game = None
-    while selected_game is None:
-        gid = get_non_empty_string("Enter Game ID to reserve: ").strip().upper()
-        selected_game = game_lookup.get(gid)
-        if selected_game is None:
-            print("Invalid selection. Choose one of the listed Game IDs.")
+    @classmethod
+    def calculate_charge(cls, group_size: int, hours: float, game_hourly_rate: float) -> float:
+        cover = group_size * cls.COVER_RATE_PER_PERSON * hours
+        rental = game_hourly_rate * hours
+        subtotal = cover + rental
+        if hours >= cls.MARATHON_THRESHOLD_HRS:
+            subtotal *= (1.0 - cls.MARATHON_DISCOUNT_RATE)
+        return round(subtotal, 2)
 
-    # 5. Re-verify resource availability & commit atomically
-    if not selected_table.get("is_available", True) or selected_game.get("available_copies", 0) < 1:
-        print("\nResource availability changed before confirmation. Booking aborted.")
-        return None
+    @property
+    def is_active(self) -> bool:
+        return self.status.strip().lower() == "active"
 
-    total_charge = calculate_session_charge(group_size, hours, selected_game["hourly_rate"])
-    booking_id = generate_next_booking_id(bookings_list)
+    def matches_id(self, query_id: str) -> bool:
+        return bool(query_id) and self.booking_id == query_id.strip().upper()
 
-    booking_record = {
-        "booking_id": booking_id,
-        "customer_name": customer_name,
-        "group_size": group_size,
-        "table_id": selected_table["table_id"],
-        "game_id": selected_game["game_id"],
-        "hours": hours,
-        "total_charge": total_charge,
-        "created_at": datetime.now().isoformat(timespec="seconds"),
-        "status": "Active",
-    }
+    def recalculate_total(self) -> None:
+        self.total_charge = self.calculate_charge(self.group_size, self.hours, self.game.hourly_rate)
 
-    # Mutate state together so partial updates cannot occur
-    selected_table["is_available"] = False
-    selected_game["available_copies"] -= 1
-    bookings_list.append(booking_record)
+    def update_hours(self, new_hours: float) -> None:
+        self.hours = float(new_hours)
+        self.recalculate_total()
+        self.updated_at = datetime.now().isoformat(timespec="seconds")
 
-    print(f"\nReservation Confirmed! Booking ID: {booking_id} | Total: ₹{total_charge:.2f}")
-    print_receipt(booking_record, games_list)
-    return booking_record
+    def swap_game(self, new_game: BoardGame) -> None:
+        if not new_game.is_available():
+            raise ValueError(f"Game '{new_game.title}' has no available copies.")
+        self.game.return_copy()
+        new_game.checkout_copy()
+        self.game = new_game
+        self.recalculate_total()
+        self.updated_at = datetime.now().isoformat(timespec="seconds")
+
+    def release_resources(self) -> None:
+        """Idempotently frees both composed resources."""
+        if self._resources_released:
+            return
+        self.table.release()
+        self.game.return_copy()
+        self._resources_released = True
+
+    def complete_checkout(self) -> None:
+        self.status = "Completed"
+        self.closed_at = datetime.now().isoformat(timespec="seconds")
+        self.release_resources()
+
+    def cancel(self) -> None:
+        self.status = "Cancelled"
+        self.total_charge = 0.0
+        self.closed_at = datetime.now().isoformat(timespec="seconds")
+        self.release_resources()
+
+
+class ReservationManager:
+    """Composes inventory and bookings to create new reservations."""
+
+    def __init__(self, inventory: CafeInventory, bookings: list[Booking]):
+        self.inventory = inventory
+        self.bookings = bookings
+
+    @staticmethod
+    def seed_initial_bookings(inventory: CafeInventory) -> list[Booking]:
+        seed_specs = [
+            ("B101", "Rohan", 2, "T2", "G1", 2.0, "Active", 360.0),
+            ("B102", "Ananya", 4, "T4", "G3", 4.0, "Active", 1188.0),
+            ("B103", "Vikram", 3, "T3", "G4", 3.0, "Completed", 750.0),
+        ]
+        seeded: list[Booking] = []
+        for bid, name, size, tid, gid, hrs, status, charge in seed_specs:
+            table = inventory.find_table(tid)
+            game = inventory.find_game(gid)
+            if table and game:
+                seeded.append(
+                    Booking(bid, name, size, table, game, hrs, status=status, total_charge=charge)
+                )
+        return seeded
+
+    def next_booking_id(self) -> str:
+        return f"B{101 + len(self.bookings)}"
+
+    def create_booking(self) -> Booking | None:
+        print("\n--- CREATE NEW RESERVATION ---")
+        customer_name = InputValidator.get_valid_customer_name("Customer Name: ")
+        group_size = InputValidator.get_valid_int("Group Size (1-8 players): ", 1, 8)
+        hours = InputValidator.get_valid_duration("Session Duration in hours (0.5 - 12.0): ", 0.5, 12.0)
+
+        suitable_tables = self.inventory.get_suitable_tables(group_size)
+        if not suitable_tables:
+            print(f"\nSorry, no available tables can accommodate a group of {group_size}.")
+            return None
+
+        suitable_games = self.inventory.get_suitable_games(group_size)
+        if not suitable_games:
+            print(f"\nSorry, no available board games are suited for {group_size} players.")
+            return None
+
+        table_lookup = {t.table_id: t for t in suitable_tables}
+        print("\nAvailable Tables for your group:")
+        for t in suitable_tables:
+            print(f"  - {t.table_id} (Seats up to {t.capacity})")
+
+        selected_table: Table | None = None
+        while selected_table is None:
+            tid = InputValidator.get_non_empty_string("Enter Table ID to reserve: ").upper()
+            selected_table = table_lookup.get(tid)
+            if selected_table is None:
+                print("Invalid selection. Choose one of the listed Table IDs.")
+
+        game_lookup = {g.game_id: g for g in suitable_games}
+        print("\nAvailable Games suited for your group:")
+        for g in suitable_games:
+            print(
+                f"  - {g.game_id}: {g.title} "
+                f"({g.min_players}-{g.max_players} players | "
+                f"₹{g.hourly_rate:.0f}/hr | {g.available_copies} left)"
+            )
+
+        selected_game: BoardGame | None = None
+        while selected_game is None:
+            gid = InputValidator.get_non_empty_string("Enter Game ID to reserve: ").upper()
+            selected_game = game_lookup.get(gid)
+            if selected_game is None:
+                print("Invalid selection. Choose one of the listed Game IDs.")
+
+        if not selected_table.is_available() or not selected_game.is_available():
+            print("\nResource availability changed before confirmation. Booking aborted.")
+            return None
+
+        # Atomic reservation commit
+        selected_table.reserve()
+        selected_game.checkout_copy()
+
+        booking = Booking(
+            booking_id=self.next_booking_id(),
+            customer_name=customer_name,
+            group_size=group_size,
+            table=selected_table,
+            game=selected_game,
+            hours=hours,
+        )
+        self.bookings.append(booking)
+
+        print(f"\nReservation Confirmed! Booking ID: {booking.booking_id} | Total: ₹{booking.total_charge:.2f}")
+        BillingService.print_receipt(booking)
+        return booking
