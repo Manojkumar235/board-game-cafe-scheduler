@@ -1,5 +1,5 @@
 class BillingService:
-    """Handles itemized receipt generation and café revenue summaries."""
+    """Handles itemized receipt generation and café revenue summaries..."""
 
     @staticmethod
     def print_receipt(booking) -> None:
