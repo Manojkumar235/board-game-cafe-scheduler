@@ -2,7 +2,7 @@ import re
 
 
 class InputValidator:
-    """Encapsulates safe CLI input parsing, validation, and confirmations."""
+    """Encapsulate safe CLI input parsing, validation, and confirmations."""
 
     @staticmethod
     def get_valid_int(prompt: str, min_val: int = 1, max_val: int = 100) -> int:
