@@ -5,7 +5,7 @@ from utils import InputValidator
 
 
 class BookingManager:
-    """Manages active booking modifications, game swaps, checkouts, and cancellations."""
+    """Manages active booking modifications, game swaps, checkouts, and cancellation."""
 
     def __init__(self, inventory: CafeInventory, bookings: list[Booking]):
         self.inventory = inventory
