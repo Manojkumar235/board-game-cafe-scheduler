@@ -1,5 +1,5 @@
 class CafeResource:
-    """Base class for reservable café assets (Inheritance root)."""
+    """Base class for reservable café assets (Inheritance root)...."""
 
     def __init__(self, resource_id: str):
         self.resource_id = resource_id.strip().upper()
